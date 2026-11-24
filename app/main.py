@@ -10,7 +10,8 @@ import firebase_admin
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from firebase_admin import auth, firestore
+from firebase_admin import auth
+from google.cloud import firestore
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from dotenv import load_dotenv
 
@@ -50,6 +51,7 @@ class PatientWrite(BaseModel):
 
 class Patient(PatientWrite):
     id: str
+    patientUid: str | None = None
 
 
 def _allowed_emails() -> set[str]:
@@ -69,9 +71,12 @@ async def lifespan(app: FastAPI):
         raise RuntimeError("ALLOWED_USER_EMAILS must contain at least one approved account.")
 
     firebase_app = firebase_admin.initialize_app(options={"projectId": project_id})
-    app.state.firestore = firestore.client(app=firebase_app)
-    yield
-    firebase_admin.delete_app(firebase_app)
+    app.state.firestore = firestore.Client(project=project_id)
+    try:
+        yield
+    finally:
+        app.state.firestore.close()
+        firebase_admin.delete_app(firebase_app)
 
 
 app = FastAPI(title="Zdravotný záznam API", version="1.0.0", lifespan=lifespan)
@@ -177,12 +182,15 @@ def update_patient(
 ) -> Patient:
     collection = _patient_collection(request)
     document = collection.document(patient_id)
+    linked_patient_uid: str | None = None
 
     @firestore.transactional
     def update_in_transaction(transaction):
+        nonlocal linked_patient_uid
         current = transaction.get(document)
         if not current.exists:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found.")
+        linked_patient_uid = current.get("patientUid")
         duplicate = next(
             (
                 snapshot
@@ -198,10 +206,17 @@ def update_patient(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="National ID already belongs to another patient.",
             )
-        transaction.set(document, patient.model_dump(mode="json"))
+        patient_data = patient.model_dump(mode="json")
+        if current.get("patientUid"):
+            patient_data["patientUid"] = current.get("patientUid")
+        transaction.set(document, patient_data)
 
     update_in_transaction(request.app.state.firestore.transaction())
-    return Patient(id=patient_id, **patient.model_dump())
+    return Patient(
+        id=patient_id,
+        patientUid=linked_patient_uid,
+        **patient.model_dump(),
+    )
 
 
 @app.delete("/api/pacienti/{patient_id}", status_code=status.HTTP_204_NO_CONTENT)
