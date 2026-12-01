@@ -92,7 +92,19 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
-bearer_scheme = HTTPBearer(auto_error=False)
+bearer_scheme = HTTPBearer(
+    auto_error=False,
+    description=(
+        "Paste the complete Firebase ID token for the approved doctor account, without the "
+        "`Bearer ` prefix. Sign in at http://localhost:4200, then run this in the browser "
+        "developer console to copy the full token without displaying it: "
+        "`const entry = Object.entries(localStorage).find(([key]) => "
+        "key.startsWith('firebase:authUser:')); "
+        "if (!entry) throw new Error('No Firebase login found in local storage.'); "
+        "copy(JSON.parse(entry[1]).stsTokenManager.accessToken)`. "
+        "Never share the token."
+    ),
+)
 
 
 def require_approved_user(
